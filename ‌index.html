@@ -1,0 +1,812 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0">
+<title>TranspoLink Pro</title>
+<link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+
+<!-- ============================================================
+     FIREBASE SETUP INSTRUCTIONS
+     ============================================================
+     1. Go to https://console.firebase.google.com
+     2. Click "Add project" → name it "TranspoLink Pro"
+     3. Go to Project Settings → General → Your apps → Web app (</>)
+     4. Register app, copy the firebaseConfig object
+     5. Replace the firebaseConfig below with YOUR values
+     6. In Firebase Console → Authentication → Sign-in method
+        → Enable "Email/Password"
+     7. In Firebase Console → Firestore Database
+        → Create database → Start in test mode
+     ============================================================ -->
+
+<script type="module">
+  // ─── PASTE YOUR FIREBASE CONFIG HERE ───────────────────────
+  import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
+  import {
+    getAuth,
+    createUserWithEmailAndPassword,
+    signInWithEmailAndPassword,
+    signOut,
+    sendPasswordResetEmail,
+    onAuthStateChanged
+  } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-auth.js";
+  import {
+    getFirestore,
+    doc,
+    setDoc,
+    getDoc,
+    collection,
+    addDoc,
+    serverTimestamp
+  } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
+
+  const firebaseConfig = {
+    apiKey:            "YOUR_API_KEY",
+    authDomain:        "YOUR_PROJECT_ID.firebaseapp.com",
+    projectId:         "YOUR_PROJECT_ID",
+    storageBucket:     "YOUR_PROJECT_ID.appspot.com",
+    messagingSenderId: "YOUR_SENDER_ID",
+    appId:             "YOUR_APP_ID"
+  };
+  // ────────────────────────────────────────────────────────────
+
+  const app  = initializeApp(firebaseConfig);
+  const auth = getAuth(app);
+  const db   = getFirestore(app);
+
+  // ── Helpers ──────────────────────────────────────────────────
+  function showScreen(id) {
+    document.querySelectorAll('.screen').forEach(s => s.classList.remove('active'));
+    document.getElementById(id).classList.add('active');
+    document.querySelectorAll('.demo-dot').forEach(d => d.classList.remove('active'));
+    const dot = document.getElementById('dot-' + id);
+    if (dot) dot.classList.add('active');
+  }
+
+  function showToast(msg, type = 'info') {
+    const t = document.getElementById('toast');
+    t.textContent = msg;
+    t.className = 'toast show ' + type;
+    setTimeout(() => t.classList.remove('show'), 3500);
+  }
+
+  function setLoading(btnId, loading) {
+    const btn = document.getElementById(btnId);
+    if (!btn) return;
+    btn.disabled = loading;
+    btn.textContent = loading ? 'Please wait…' : btn.dataset.label;
+  }
+
+  // ── Auth state listener ──────────────────────────────────────
+  onAuthStateChanged(auth, async (user) => {
+    if (user) {
+      // Load user profile from Firestore
+      try {
+        const snap = await getDoc(doc(db, 'users', user.uid));
+        const name = snap.exists() ? snap.data().username : user.email.split('@')[0];
+        document.getElementById('user-name-display').textContent = name;
+      } catch (e) {
+        document.getElementById('user-name-display').textContent = user.email.split('@')[0];
+      }
+      showScreen('dashboard');
+    } else {
+      showScreen('login');
+    }
+  });
+
+  // ── Sign In ──────────────────────────────────────────────────
+  window.handleSignIn = async function () {
+    const email = document.getElementById('login-email').value.trim();
+    const pass  = document.getElementById('login-pass').value;
+    if (!email || !pass) { showToast('Please fill in all fields', 'error'); return; }
+    setLoading('btn-signin', true);
+    try {
+      await signInWithEmailAndPassword(auth, email, pass);
+      showToast('Welcome back!', 'success');
+    } catch (err) {
+      const msgs = {
+        'auth/user-not-found':  'No account found with this email.',
+        'auth/wrong-password':  'Incorrect password.',
+        'auth/invalid-email':   'Please enter a valid email.',
+        'auth/too-many-requests': 'Too many attempts. Try again later.',
+      };
+      showToast(msgs[err.code] || 'Sign in failed. Try again.', 'error');
+    } finally {
+      setLoading('btn-signin', false);
+    }
+  };
+
+  // ── Sign Up ──────────────────────────────────────────────────
+  window.handleSignUp = async function () {
+    const username = document.getElementById('signup-username').value.trim();
+    const email    = document.getElementById('signup-email').value.trim();
+    const pass     = document.getElementById('signup-pass').value;
+    const confirm  = document.getElementById('signup-confirm').value;
+
+    if (!username || !email || !pass) { showToast('Please fill in all fields', 'error'); return; }
+    if (pass !== confirm) { showToast('Passwords do not match', 'error'); return; }
+    if (pass.length < 6)  { showToast('Password must be at least 6 characters', 'error'); return; }
+
+    setLoading('btn-signup', true);
+    try {
+      const cred = await createUserWithEmailAndPassword(auth, email, pass);
+      // Save user profile to Firestore
+      await setDoc(doc(db, 'users', cred.user.uid), {
+        uid:        cred.user.uid,
+        username:   username,
+        email:      email,
+        role:       'dispatcher',
+        created_at: serverTimestamp()
+      });
+      showToast('Account created! Welcome to TranspoLink.', 'success');
+    } catch (err) {
+      const msgs = {
+        'auth/email-already-in-use': 'An account with this email already exists.',
+        'auth/invalid-email':        'Please enter a valid email.',
+        'auth/weak-password':        'Password is too weak.',
+      };
+      showToast(msgs[err.code] || 'Sign up failed. Try again.', 'error');
+    } finally {
+      setLoading('btn-signup', false);
+    }
+  };
+
+  // ── Forgot Password ──────────────────────────────────────────
+  window.handleForgotPassword = async function () {
+    const email = document.getElementById('reset-email').value.trim();
+    if (!email) { showToast('Enter your email address', 'error'); return; }
+    setLoading('btn-reset', true);
+    try {
+      await sendPasswordResetEmail(auth, email);
+      showToast('Reset link sent! Check your email.', 'success');
+      setTimeout(() => showScreen('login'), 2000);
+    } catch (err) {
+      showToast('Could not send reset email. Check the address.', 'error');
+    } finally {
+      setLoading('btn-reset', false);
+    }
+  };
+
+  // ── Sign Out ─────────────────────────────────────────────────
+  window.handleSignOut = async function () {
+    await signOut(auth);
+    showToast('Signed out successfully.', 'info');
+  };
+
+  // ── Confirm Booking (saves to Firestore) ─────────────────────
+  window.handleConfirmBooking = async function () {
+    const user = auth.currentUser;
+    if (!user) { showToast('Please sign in first', 'error'); return; }
+
+    const start   = document.getElementById('route-start').value.trim();
+    const end     = document.getElementById('route-end').value.trim();
+    const nonSmok = !document.getElementById('t1').classList.contains('off');
+    const english = !document.getElementById('t2').classList.contains('off');
+    const wheelchair = document.getElementById('c1').classList.contains('checked');
+    const petFriendly = document.getElementById('c2').classList.contains('checked');
+
+    if (!start || !end) { showToast('Please enter start and end location', 'error'); return; }
+
+    const btn = document.getElementById('btn-confirm');
+    btn.disabled = true;
+    btn.textContent = 'Booking…';
+
+    try {
+      const bookingRef = await addDoc(collection(db, 'bookings'), {
+        uid:           user.uid,
+        status:        'pending',
+        created_at:    serverTimestamp(),
+        delivery_date: null,
+        item_count:    0,
+        driver_preferences: { non_smoking: nonSmok, english_speaking: english },
+        compliance:    { wheelchair_accessible: wheelchair, pet_friendly: petFriendly },
+        route: { start_location: start, end_location: end }
+      });
+
+      // Update summary display
+      document.querySelector('.summary-route').textContent   = `Route: ${start} to ${end}`;
+      document.querySelector('.summary-pref').textContent    = `Driver: ${english ? 'English Speaking' : ''}${english && nonSmok ? ', ' : ''}${nonSmok ? 'Non-smoking' : ''}`;
+      document.querySelector('.summary-comply').textContent  = `Compliance: ${wheelchair ? 'Wheelchair Accessible' : ''}${wheelchair && petFriendly ? ', ' : ''}${petFriendly ? 'Pet Friendly' : ''}`;
+
+      showToast('Booking confirmed! ID: ' + bookingRef.id.slice(0,8), 'success');
+      setTimeout(() => showScreen('dashboard'), 2000);
+    } catch (err) {
+      showToast('Booking failed. Check your connection.', 'error');
+    } finally {
+      btn.disabled = false;
+      btn.textContent = 'Confirm Booking';
+    }
+  };
+
+  // ── Navigation helpers ───────────────────────────────────────
+  window.goTo = showScreen;
+
+  window.toggleSwitch = function(id) {
+    document.getElementById(id).classList.toggle('off');
+  };
+
+  window.toggleCheck = function(id) {
+    const el = document.getElementById(id);
+    el.classList.toggle('checked');
+    el.textContent = el.classList.contains('checked') ? '✓' : '';
+  };
+
+  // ── Enter key on login ───────────────────────────────────────
+  document.addEventListener('keydown', e => {
+    if (e.key === 'Enter') {
+      const active = document.querySelector('.screen.active');
+      if (active?.id === 'login')  handleSignIn();
+      if (active?.id === 'signup') handleSignUp();
+      if (active?.id === 'forgot') handleForgotPassword();
+    }
+  });
+</script>
+
+<style>
+  :root {
+    --red: #CC0000;
+    --red-light: #f8d7d7;
+    --gray-bg: #e8e8e8;
+    --white: #ffffff;
+    --black: #111111;
+    --text-muted: #999;
+    --radius: 18px;
+    --radius-sm: 12px;
+    --success: #1a9e5c;
+    --error: #cc2200;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: 'Manrope', sans-serif;
+    background: #b8b8b8;
+    display: flex;
+    justify-content: center;
+    align-items: flex-start;
+    min-height: 100vh;
+    padding: 30px 0 80px;
+  }
+  .phone {
+    width: 390px;
+    min-height: 844px;
+    background: var(--white);
+    border-radius: 44px;
+    overflow: hidden;
+    position: relative;
+    box-shadow: 0 30px 80px rgba(0,0,0,0.4);
+  }
+
+  /* SCREENS */
+  .screen {
+    display: none;
+    width: 100%;
+    min-height: 844px;
+    flex-direction: column;
+    position: absolute;
+    top: 0; left: 0;
+    animation: fadeIn 0.25s ease;
+  }
+  .screen.active { display: flex; }
+  @keyframes fadeIn {
+    from { opacity: 0; transform: translateY(8px); }
+    to   { opacity: 1; transform: translateY(0); }
+  }
+
+  /* TOAST */
+  .toast {
+    position: fixed;
+    top: 40px;
+    left: 50%;
+    transform: translateX(-50%) translateY(-80px);
+    background: var(--black);
+    color: white;
+    padding: 12px 22px;
+    border-radius: 50px;
+    font-size: 13px;
+    font-weight: 600;
+    z-index: 9999;
+    transition: transform 0.3s cubic-bezier(.34,1.56,.64,1);
+    white-space: nowrap;
+    max-width: 340px;
+    text-align: center;
+  }
+  .toast.show { transform: translateX(-50%) translateY(0); }
+  .toast.success { background: var(--success); }
+  .toast.error   { background: var(--error); }
+
+  /* BUTTONS */
+  .btn-red {
+    background: var(--red);
+    color: white;
+    border: none;
+    border-radius: 50px;
+    padding: 17px 0;
+    font-size: 15px;
+    font-weight: 700;
+    font-family: 'Manrope', sans-serif;
+    cursor: pointer;
+    width: 100%;
+    transition: transform 0.15s, box-shadow 0.15s, opacity 0.15s;
+    letter-spacing: 0.3px;
+  }
+  .btn-red:hover:not(:disabled) { box-shadow: 0 8px 24px rgba(204,0,0,0.3); }
+  .btn-red:active:not(:disabled) { transform: scale(0.97); }
+  .btn-red:disabled { opacity: 0.6; cursor: not-allowed; }
+  .btn-outline {
+    background: transparent;
+    color: var(--black);
+    border: 2px solid #ddd;
+    border-radius: 50px;
+    padding: 15px 0;
+    font-size: 15px;
+    font-weight: 600;
+    font-family: 'Manrope', sans-serif;
+    cursor: pointer;
+    width: 100%;
+    transition: border-color 0.2s;
+  }
+  .btn-outline:hover { border-color: #aaa; }
+  .input-field {
+    width: 100%;
+    border: 2px solid #eee;
+    border-radius: 50px;
+    padding: 15px 22px;
+    font-size: 14px;
+    font-family: 'Manrope', sans-serif;
+    color: var(--black);
+    outline: none;
+    margin-bottom: 14px;
+    transition: border-color 0.2s;
+    background: var(--white);
+  }
+  .input-field::placeholder { color: #bbb; }
+  .input-field:focus { border-color: var(--red); }
+
+  /* ── SPLASH ── */
+  #splash {
+    background: var(--white);
+    justify-content: center;
+    align-items: center;
+    padding: 60px 36px 80px;
+    gap: 0;
+  }
+  .splash-art {
+    width: 220px; height: 220px;
+    background: linear-gradient(135deg, #FFD700, #FF8C00);
+    border-radius: 40px;
+    display: flex; align-items: center; justify-content: center;
+    position: relative;
+    transform: rotate(-5deg);
+    box-shadow: 0 20px 50px rgba(255,165,0,0.25);
+    margin-bottom: 50px;
+  }
+  .splash-art::before {
+    content: '';
+    position: absolute; inset: 0;
+    background: repeating-linear-gradient(90deg,
+      rgba(255,255,255,0.15) 0px,rgba(255,255,255,0.15) 2px,
+      transparent 2px, transparent 38px);
+    border-radius: 40px;
+  }
+  .splash-icon { font-size: 80px; transform: rotate(5deg); }
+  .splash-title { font-size: 40px; font-weight: 800; letter-spacing: -1.5px; text-align: center; margin-bottom: 10px; }
+  .splash-sub { font-size: 14px; color: var(--text-muted); text-align: center; margin-bottom: 56px; font-weight: 500; }
+
+  /* ── LOGIN ── */
+  #login {
+    background: var(--white);
+    justify-content: center;
+    align-items: center;
+    padding: 60px 30px;
+  }
+  .login-logo {
+    display: flex; align-items: center; gap: 12px;
+    font-size: 26px; font-weight: 800; letter-spacing: -0.5px;
+    margin-bottom: 50px;
+  }
+  .login-card {
+    background: white;
+    border-radius: 24px;
+    padding: 34px 28px;
+    width: 100%;
+    box-shadow: 0 4px 40px rgba(0,0,0,0.09);
+  }
+  .forgot-link {
+    color: var(--red); font-size: 13px; font-weight: 600;
+    text-align: center; margin-top: 18px; cursor: pointer; display: block;
+  }
+  .switch-link {
+    font-size: 13px; text-align: center; margin-top: 14px;
+    color: var(--text-muted);
+  }
+  .switch-link span { color: var(--red); font-weight: 700; cursor: pointer; }
+
+  /* ── SIGNUP / FORGOT ── */
+  #signup, #forgot {
+    background: var(--white);
+    justify-content: center;
+    align-items: center;
+    padding: 50px 30px;
+  }
+  .back-link {
+    font-size: 13px; color: var(--red); font-weight: 700;
+    cursor: pointer; display: flex; align-items: center; gap: 4px;
+    margin-bottom: 28px; align-self: flex-start;
+  }
+  .form-title { font-size: 24px; font-weight: 800; letter-spacing: -0.5px; margin-bottom: 24px; }
+  .form-desc { font-size: 13px; color: var(--text-muted); margin-bottom: 24px; line-height: 1.5; }
+
+  /* ── DASHBOARD ── */
+  #dashboard { background: var(--white); }
+  .top-bar {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 20px 24px 16px;
+    border-bottom: 1px solid #f0f0f0;
+  }
+  .top-bar-brand { display: flex; align-items: center; gap: 10px; font-size: 16px; font-weight: 800; }
+  .top-bar-icons { display: flex; gap: 14px; font-size: 21px; align-items: center; }
+  .top-bar-icons span { cursor: pointer; }
+  .welcome-bar {
+    padding: 16px 24px 6px;
+    font-size: 13px; color: var(--text-muted); font-weight: 500;
+  }
+  .welcome-bar strong { color: var(--black); font-weight: 700; }
+  .dashboard-cards { padding: 12px 20px; flex: 1; display: flex; flex-direction: column; gap: 12px; overflow-y: auto; }
+  .dash-card {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 20px 20px; border-radius: var(--radius); cursor: pointer;
+    transition: transform 0.15s;
+  }
+  .dash-card:active { transform: scale(0.98); }
+  .dash-card.pink  { background: var(--red-light); }
+  .dash-card.gray  { background: #e2e2e2; }
+  .dash-card.red   { background: var(--red); color: white; }
+  .dash-card.white { background: white; box-shadow: 0 2px 16px rgba(0,0,0,0.09); }
+  .dash-card-text h3 { font-size: 17px; font-weight: 800; letter-spacing: -0.3px; margin-bottom: 4px; }
+  .dash-card-text p  { font-size: 12px; font-weight: 500; opacity: 0.7; max-width: 155px; line-height: 1.4; }
+  .dash-card.red .dash-card-text h3,
+  .dash-card.red .dash-card-text p { color: white; }
+  .dash-btn {
+    background: var(--red); color: white;
+    border: none; border-radius: 10px;
+    padding: 11px 16px; font-size: 12px; font-weight: 700;
+    font-family: 'Manrope', sans-serif; cursor: pointer;
+    white-space: nowrap; flex-shrink: 0;
+  }
+  .dash-card.red .dash-btn { background: white; color: var(--red); }
+  .bottom-nav {
+    display: flex; align-items: center; justify-content: space-around;
+    padding: 14px 10px 24px;
+    border-top: 1px solid #f0f0f0; background: white;
+  }
+  .nav-item { font-size: 21px; cursor: pointer; padding: 4px 12px; border-radius: 10px; transition: background 0.15s; }
+  .nav-item:hover { background: #f5f5f5; }
+  .nav-center {
+    width: 42px; height: 42px;
+    background: var(--red); border-radius: 50%;
+    display: flex; align-items: center; justify-content: center;
+    font-size: 22px; color: white; cursor: pointer;
+    box-shadow: 0 4px 16px rgba(204,0,0,0.4);
+  }
+
+  /* ── BOOKING ── */
+  #booking { background: var(--white); }
+  .booking-header {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 20px 24px 10px; border-bottom: 1px solid #f0f0f0;
+  }
+  .booking-brand { font-size: 17px; font-weight: 800; letter-spacing: -0.4px; line-height: 1.2; }
+  .booking-brand span { font-size: 10px; color: var(--text-muted); font-weight: 500; }
+  .breadcrumb { font-size: 11px; color: var(--text-muted); display: flex; gap: 12px; }
+  .breadcrumb span:first-child { color: var(--black); font-weight: 600; }
+  .booking-body { padding: 18px 24px; flex: 1; overflow-y: auto; }
+  .section-title { font-size: 21px; font-weight: 800; letter-spacing: -0.5px; margin-bottom: 14px; }
+  .label { font-size: 12px; font-weight: 700; color: #555; margin-bottom: 6px; display: block; text-transform: uppercase; letter-spacing: 0.5px; }
+  .input-rounded {
+    width: 100%; border: 2px solid #eee; border-radius: 50px;
+    padding: 14px 20px; font-size: 14px; font-family: 'Manrope', sans-serif;
+    color: #aaa; outline: none; margin-bottom: 14px; background: white;
+    transition: border-color 0.2s;
+  }
+  .input-rounded:focus { border-color: var(--red); color: var(--black); }
+  .prefs-title { font-size: 17px; font-weight: 800; letter-spacing: -0.3px; margin: 10px 0 12px; }
+  .toggle-row { display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px; }
+  .toggle-label { font-size: 14px; font-weight: 600; }
+  .toggle { width: 50px; height: 26px; background: #ddd; border-radius: 50px; position: relative; cursor: pointer; transition: background 0.2s; }
+  .toggle::after {
+    content: ''; position: absolute; left: 3px; top: 3px;
+    width: 20px; height: 20px; border-radius: 50%;
+    background: var(--red); transition: left 0.2s;
+    box-shadow: 0 1px 4px rgba(0,0,0,0.2);
+  }
+  .toggle.off::after { left: 3px; background: #aaa; }
+  .compliance-title { font-size: 17px; font-weight: 800; letter-spacing: -0.3px; margin: 12px 0 10px; }
+  .check-row { display: flex; align-items: center; gap: 12px; margin-bottom: 10px; cursor: pointer; }
+  .check-box {
+    width: 22px; height: 22px; border: 2px solid #ccc; border-radius: 6px;
+    background: white; display: flex; align-items: center; justify-content: center;
+    font-size: 12px; flex-shrink: 0; transition: border-color 0.2s, background 0.2s;
+  }
+  .check-box.checked { border-color: var(--red); background: var(--red); color: white; }
+  .check-label { font-size: 14px; font-weight: 500; }
+  .booking-summary {
+    background: var(--red-light); border-radius: var(--radius-sm);
+    padding: 16px 18px; margin: 16px 0 18px;
+  }
+  .summary-title { font-size: 15px; font-weight: 800; margin-bottom: 8px; }
+  .summary-line { font-size: 12px; font-weight: 500; color: #555; line-height: 1.7; }
+
+  /* ── TRACK ── */
+  #track { background: var(--gray-bg); }
+  .track-header { display: flex; align-items: center; justify-content: center; padding: 20px 24px 14px; position: relative; }
+  .track-header-title { font-size: 17px; font-weight: 800; }
+  .track-refresh { position: absolute; left: 24px; font-size: 20px; cursor: pointer; }
+  .track-body { padding: 0 20px; flex: 1; overflow-y: auto; }
+  .track-label { font-size: 14px; font-weight: 600; margin-bottom: 8px; }
+  .track-input {
+    width: 100%; background: white; border: none; border-radius: 50px;
+    padding: 15px 22px; font-size: 14px; font-family: 'Manrope', sans-serif;
+    font-weight: 500; outline: none; margin-bottom: 20px;
+  }
+  .calendar-section { margin-bottom: 18px; }
+  .cal-header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px; }
+  .cal-title { font-size: 14px; font-weight: 700; }
+  .cal-reset { font-size: 12px; color: var(--text-muted); cursor: pointer; }
+  .cal-nav { display: flex; align-items: center; gap: 14px; font-size: 14px; font-weight: 700; }
+  .cal-nav-btn { cursor: pointer; color: #666; font-size: 13px; padding: 4px; }
+  .cal-grid { display: grid; grid-template-columns: repeat(7, 1fr); gap: 2px; }
+  .cal-day {
+    text-align: center; padding: 9px 0; font-size: 13px; font-weight: 500;
+    border-radius: 50%; cursor: pointer; transition: background 0.15s;
+  }
+  .cal-day:hover { background: rgba(204,0,0,0.1); border-radius: 50%; }
+  .cal-day.other-month { color: #bbb; }
+  .cal-day.range-start { background: var(--red); color: white; border-radius: 50%; }
+  .cal-day.range-end   { background: var(--red-light); border-radius: 50%; }
+  .cal-day.in-range    { background: rgba(204,0,0,0.12); border-radius: 0; }
+  .qty-section { margin-bottom: 20px; }
+  .qty-box {
+    background: white; border-radius: 50px; padding: 15px 22px;
+    display: flex; align-items: center; justify-content: space-between;
+  }
+  .qty-placeholder { font-size: 13px; color: #aaa; font-weight: 500; }
+  .qty-value { font-size: 13px; font-weight: 600; color: #666; }
+  .track-bottom-nav {
+    display: flex; align-items: center; justify-content: space-around;
+    padding: 14px 40px 26px; background: white;
+  }
+  .track-nav-icon { font-size: 24px; cursor: pointer; }
+
+  /* Demo nav */
+  .demo-nav {
+    position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%);
+    display: flex; gap: 8px;
+    background: rgba(0,0,0,0.7); backdrop-filter: blur(12px);
+    border-radius: 50px; padding: 10px 18px; z-index: 9999;
+  }
+  .demo-dot {
+    width: 9px; height: 9px; border-radius: 50%;
+    background: rgba(255,255,255,0.3); cursor: pointer;
+    transition: background 0.2s, transform 0.2s;
+  }
+  .demo-dot.active { background: white; transform: scale(1.3); }
+</style>
+</head>
+<body>
+
+<div id="toast" class="toast"></div>
+
+<div class="phone">
+
+  <!-- ── SPLASH ── -->
+  <div class="screen active" id="splash">
+    <div class="splash-art"><span class="splash-icon">👨‍💼</span></div>
+    <div class="splash-title">TranspoLink</div>
+    <div class="splash-sub">Efficient transportation operations made easy</div>
+    <button class="btn-red" onclick="goTo('login')">Get Started</button>
+  </div>
+
+  <!-- ── LOGIN ── -->
+  <div class="screen" id="login">
+    <div class="login-logo">🚗 <span>TranspoLink Pro</span></div>
+    <div class="login-card">
+      <input id="login-email" type="email"    class="input-field" placeholder="Email address">
+      <input id="login-pass"  type="password" class="input-field" placeholder="Password">
+      <button id="btn-signin" class="btn-red" data-label="Sign In" onclick="handleSignIn()">Sign In</button>
+      <button class="btn-outline" style="margin-top:12px;" onclick="goTo('signup')">Sign Up</button>
+      <span class="forgot-link" onclick="goTo('forgot')">Forgot Password?</span>
+    </div>
+  </div>
+
+  <!-- ── SIGN UP ── -->
+  <div class="screen" id="signup">
+    <span class="back-link" onclick="goTo('login')">← Back to Login</span>
+    <div class="form-title">Create Account</div>
+    <div class="form-desc">Join TranspoLink Pro and manage your fleet smarter.</div>
+    <input id="signup-username" type="text"     class="input-field" placeholder="Full name">
+    <input id="signup-email"    type="email"    class="input-field" placeholder="Email address">
+    <input id="signup-pass"     type="password" class="input-field" placeholder="Password (min 6 chars)">
+    <input id="signup-confirm"  type="password" class="input-field" placeholder="Confirm password">
+    <button id="btn-signup" class="btn-red" data-label="Create Account" onclick="handleSignUp()">Create Account</button>
+    <div class="switch-link">Already have an account? <span onclick="goTo('login')">Sign In</span></div>
+  </div>
+
+  <!-- ── FORGOT PASSWORD ── -->
+  <div class="screen" id="forgot">
+    <span class="back-link" onclick="goTo('login')">← Back to Login</span>
+    <div class="form-title">Reset Password</div>
+    <div class="form-desc">Enter your email and we'll send you a link to reset your password.</div>
+    <input id="reset-email" type="email" class="input-field" placeholder="Email address">
+    <button id="btn-reset" class="btn-red" data-label="Send Reset Link" onclick="handleForgotPassword()">Send Reset Link</button>
+  </div>
+
+  <!-- ── DASHBOARD ── -->
+  <div class="screen" id="dashboard">
+    <div class="top-bar">
+      <div class="top-bar-brand">🚛 TranspoLink Pro</div>
+      <div class="top-bar-icons">
+        <span>🔔</span>
+        <span title="Sign out" onclick="handleSignOut()">👤</span>
+      </div>
+    </div>
+    <div class="welcome-bar">Welcome back, <strong id="user-name-display">User</strong> 👋</div>
+    <div class="dashboard-cards">
+      <div class="dash-card pink" onclick="goTo('booking')">
+        <div class="dash-card-text">
+          <h3>AI-driven Booking</h3>
+          <p>Optimize your bookings with AI technology.</p>
+        </div>
+        <button class="dash-btn">Manage</button>
+      </div>
+      <div class="dash-card gray" onclick="goTo('track')">
+        <div class="dash-card-text">
+          <h3>Real-time Tracking</h3>
+          <p>Monitor your fleet in real-time.</p>
+        </div>
+        <button class="dash-btn">View</button>
+      </div>
+      <div class="dash-card red">
+        <div class="dash-card-text">
+          <h3>Dynamic Routing</h3>
+          <p>Efficient routes with dynamic adjustments.</p>
+        </div>
+        <button class="dash-btn">Set Routes</button>
+      </div>
+      <div class="dash-card white">
+        <div class="dash-card-text">
+          <h3>Automated Compliance</h3>
+          <p>Ensure all regulations are met.</p>
+        </div>
+        <button class="dash-btn">Check</button>
+      </div>
+      <div class="dash-card gray">
+        <div class="dash-card-text">
+          <h3>Driver Welfare</h3>
+          <p>Support and monitor driver health.</p>
+        </div>
+        <button class="dash-btn">Details</button>
+      </div>
+    </div>
+    <div class="bottom-nav">
+      <div class="nav-item" onclick="goTo('dashboard')">🏠</div>
+      <div class="nav-item">📅</div>
+      <div class="nav-center">➕</div>
+      <div class="nav-item" onclick="goTo('track')">🚚</div>
+      <div class="nav-item">⚙️</div>
+    </div>
+  </div>
+
+  <!-- ── BOOKING ── -->
+  <div class="screen" id="booking">
+    <div class="booking-header">
+      <div class="booking-brand">TranspoLink<br><span>Pro</span></div>
+      <div class="breadcrumb"><span>Dashboard</span><span>Account Settings</span></div>
+    </div>
+    <div class="booking-body">
+      <div class="section-title">Select Route</div>
+      <span class="label">Start Location</span>
+      <input id="route-start" type="text" class="input-rounded" placeholder="Enter start location">
+      <span class="label">End Location</span>
+      <input id="route-end" type="text" class="input-rounded" placeholder="Enter end location">
+      <div class="prefs-title">Driver Preferences</div>
+      <div class="toggle-row">
+        <span class="toggle-label">Non-smoking</span>
+        <div class="toggle" id="t1" onclick="toggleSwitch('t1')"></div>
+      </div>
+      <div class="toggle-row">
+        <span class="toggle-label">English Speaking</span>
+        <div class="toggle" id="t2" onclick="toggleSwitch('t2')"></div>
+      </div>
+      <div class="compliance-title">Compliance Requirements</div>
+      <div class="check-row" onclick="toggleCheck('c1')">
+        <div class="check-box" id="c1"></div>
+        <span class="check-label">Wheelchair Accessible</span>
+      </div>
+      <div class="check-row" onclick="toggleCheck('c2')">
+        <div class="check-box" id="c2"></div>
+        <span class="check-label">Pet Friendly</span>
+      </div>
+      <div class="booking-summary">
+        <div class="summary-title">Booking Summary</div>
+        <div class="summary-line summary-route">Route: Central Park to Times Square</div>
+        <div class="summary-line summary-pref">Driver: English Speaking, Non-smoking</div>
+        <div class="summary-line summary-comply">Compliance: Wheelchair Accessible</div>
+      </div>
+      <button id="btn-confirm" class="btn-red" onclick="handleConfirmBooking()">Confirm Booking</button>
+      <br><br>
+      <button class="btn-outline" onclick="goTo('dashboard')">← Back to Dashboard</button>
+    </div>
+  </div>
+
+  <!-- ── TRACK ── -->
+  <div class="screen" id="track">
+    <div class="track-header">
+      <span class="track-refresh">↺</span>
+      <span class="track-header-title">Track</span>
+    </div>
+    <div class="track-body">
+      <div class="track-label">Destination or pickup point</div>
+      <input type="text" class="track-input" value="New York">
+      <div class="calendar-section">
+        <div class="cal-header">
+          <span class="cal-title">Delivery date</span>
+          <span class="cal-reset">Reset</span>
+        </div>
+        <div class="cal-nav">
+          <span class="cal-nav-btn">◄</span>
+          <span>January</span>
+          <span class="cal-nav-btn">►</span>
+        </div>
+        <div class="cal-grid" id="calGrid"></div>
+      </div>
+      <div class="qty-section">
+        <div class="track-label">Number of items</div>
+        <div class="qty-box">
+          <span class="qty-placeholder">Quantity</span>
+          <span class="qty-value">– 3</span>
+        </div>
+      </div>
+      <button class="btn-red">Book</button>
+    </div>
+    <div class="track-bottom-nav">
+      <span class="track-nav-icon" onclick="goTo('dashboard')">🏠</span>
+      <span class="track-nav-icon">🔔</span>
+    </div>
+  </div>
+
+</div>
+
+<!-- Screen dots -->
+<div class="demo-nav">
+  <div class="demo-dot active" id="dot-splash"    onclick="goTo('splash')"></div>
+  <div class="demo-dot"        id="dot-login"     onclick="goTo('login')"></div>
+  <div class="demo-dot"        id="dot-signup"    onclick="goTo('signup')"></div>
+  <div class="demo-dot"        id="dot-forgot"    onclick="goTo('forgot')"></div>
+  <div class="demo-dot"        id="dot-dashboard" onclick="goTo('dashboard')"></div>
+  <div class="demo-dot"        id="dot-booking"   onclick="goTo('booking')"></div>
+  <div class="demo-dot"        id="dot-track"     onclick="goTo('track')"></div>
+</div>
+
+<script>
+  // Build calendar
+  (function buildCalendar() {
+    const grid = document.getElementById('calGrid');
+    const days   = [29,30,31,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,1,2];
+    const other  = [1,1,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1,1];
+    days.forEach((d, i) => {
+      const div = document.createElement('div');
+      div.className = 'cal-day';
+      div.textContent = d;
+      if (other[i]) div.classList.add('other-month');
+      if (!other[i]) {
+        if (d === 15) div.classList.add('range-start');
+        else if (d === 16 || d === 17) div.classList.add('in-range');
+        else if (d === 18) div.classList.add('range-end');
+      }
+      grid.appendChild(div);
+    });
+  })();
+</script>
+
+</body>
+</html>
